@@ -1,0 +1,29 @@
+[Unit]
+Description=Kalshi BTC 15-minute tracker dashboard (read-only, simulation only)
+After=network.target
+# No collector.disabled condition: with collection off, the dashboard still
+# serves the history.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hatch/workspace/kalshi-btc15-tracker
+ExecStart=/usr/bin/python3 dashboard.py --host 0.0.0.0 --port 8765
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+UMask=0007
+MemoryMax=192M
+CPUQuota=25%
+TasksMax=64
+NoNewPrivileges=true
+# It listens on the network, so root keeps only the right to read files.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+
+[Install]
+WantedBy=default.target

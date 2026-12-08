@@ -1,0 +1,36 @@
+[Unit]
+Description=Kalshi BTC 15-minute tracker (simulation only, public data)
+Wants=network-online.target
+After=network-online.target
+# The marker file turns collection off for good; see README.
+ConditionPathExists=!/home/hatch/workspace/kalshi-btc15-tracker/data/collector.disabled
+# Ten crashes in five minutes means it can't run at all. Network, API and
+# database trouble doesn't count: the collector rides those out itself.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hatch/workspace/kalshi-btc15-tracker
+ExecStart=/usr/bin/python3 tracker.py run --log-file /home/hatch/workspace/kalshi-btc15-tracker/data/collector.log
+Restart=always
+RestartSec=10
+KillMode=control-group
+TimeoutStopSec=30
+
+Environment=HTTP_PROXY=http://hatch-egress-proxy:3128
+Environment=HTTPS_PROXY=http://hatch-egress-proxy:3128
+Environment=http_proxy=http://hatch-egress-proxy:3128
+Environment=https_proxy=http://hatch-egress-proxy:3128
+Environment=NO_PROXY=localhost,127.0.0.1,::1
+Environment=SSL_CERT_FILE=/run/hatch/egress-tls/ca-bundle.pem
+
+# Leave data/ usable by the workspace's group.
+UMask=0007
+MemoryMax=256M
+CPUQuota=25%
+TasksMax=16
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
