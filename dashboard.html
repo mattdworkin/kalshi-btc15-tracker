@@ -137,6 +137,7 @@ footer { color: var(--ink2); font-size: 12.5px; padding-top: 22px; padding-botto
 <main>
   <div class="banner bad wide" id="lost" role="status" hidden></div>
   <div class="banner wide" id="notice" role="status" hidden></div>
+  <div class="banner wide sub" id="synced" hidden></div>
   <noscript><div class="banner wide">This page needs JavaScript.</div></noscript>
   <div id="body" style="display:contents" hidden>
     <section class="card wide">
@@ -440,8 +441,11 @@ function drawHealth(S) {
 }
 
 /* ---------- main loop ---------- */
+const SYNC_STALE = 120;
 function notice(S) {
-  const c = S.collector;
+  const c = S.collector, h = S.hosted;
+  // Alive when synced: the sync banner explains the old heartbeat.
+  if (h && h.sync_age_seconds > SYNC_STALE && c.status === "down" && h.synced_at - c.heartbeat <= 90) return "";
   return !S.ready ? S.message
     : c.status === "disabled" ? "Collection is turned off (data/collector.disabled). Showing recorded history."
     : c.status === "down" ? "The collector doesn't seem to be running. Showing the last recorded data."
@@ -452,6 +456,9 @@ function render() {
   if (!S) return;
   const text = notice(S);
   $("notice").hidden = !text; $("notice").textContent = text;
+  const age = S.ready && S.hosted ? S.hosted.sync_age_seconds : 0;
+  $("synced").hidden = age <= SYNC_STALE;
+  $("synced").textContent = `Public copy synced ${ago(age)} ago — the local collector is the source of truth.`;
   $("body").hidden = !S.ready;
   if (!S.ready) return;
   drawLive(S.live); drawPath(S.live);
@@ -481,7 +488,7 @@ function connection(ok) {
   document.body.classList.toggle("offline", !ok);
   $("lost").hidden = ok;
   $("conn-dot").className = "dot " + (ok ? "good beat" : "bad");
-  $("conn").textContent = ok ? "Live" : "Connection lost";
+  $("conn").textContent = !ok ? "Connection lost" : state && state.hosted ? "Public copy" : "Live";
 }
 let timer = null, busy = false;
 async function poll() {

@@ -1,0 +1,14 @@
+# Public copy of the dashboard; see "Public deployment" in README.md.
+services:
+  - type: web
+    name: kalshi-btc15-tracker
+    runtime: python
+    plan: free
+    region: virginia
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 dashboard.py --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false  # entered in Render's dashboard

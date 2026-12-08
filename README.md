@@ -10,7 +10,7 @@ orders — ever. This is a measurement tool, not a trading bot.
 
 It is meant to run unattended for weeks as a systemd service, accumulating
 evidence in a database. No dependencies beyond Python 3.10+ (standard library
-only).
+only), except that the optional public copy needs `psycopg`.
 
 ## Is it profitable?
 
@@ -94,9 +94,65 @@ It opens SQLite read-only, so it can't change the database or block the
 collector.
 
 **Access:** it is served from the VM, so it is reachable only from machines
-that can reach the VM on port 8765. There is no public URL; that would take
-Tailscale or a hosted deployment with the database synced to it, and neither is
-set up. There is no login either: anyone who can reach the port can view it.
+that can reach the VM on port 8765. There is no login: anyone who can reach the
+port can view it. For a public URL, see below.
+
+## Public deployment
+
+```
+collector -> data/tracker.db -> sync_state.py -> Neon Postgres -> dashboard.py
+        (on the VM: the source of truth)           (one row)       (on Render)
+```
+
+`sync_state.py` copies the dashboard's state (not the database) to the single
+row of `kalshi_dashboard_state`. `dashboard.py` with `DATABASE_URL` set serves
+that row instead of SQLite. Anyone with the URL can view it.
+
+The public copy is only as new as the last sync. Ages, the countdown, price
+freshness and collector status are worked out again for each request, and a
+banner appears once the sync is over two minutes old. So between syncs even a
+healthy collector drifts to "Delayed", then "Not running?". With no row, or no
+Postgres, the page says so and shows no data.
+
+1. **Neon:** create a project and copy its connection string.
+2. **Render:** New > Blueprint, pick this repo (`render.yaml`), and enter the
+   connection string as `DATABASE_URL`.
+3. **VM:** put `DATABASE_URL=<connection string>` in `data/sync.env` (git
+   ignores `data/`; never commit it) and `chmod 600` it. Then rerun the
+   installer, which sets up `.venv` and the `kalshi-btc15-sync` service:
+
+   ```bash
+   sudo sh deploy/install.sh
+   journalctl -u kalshi-btc15-sync
+   ```
+
+By hand: `.venv/bin/python sync_state.py --once` (or `--interval SECONDS`).
+`KALSHI_DATABASE_URL` takes precedence over `DATABASE_URL`, and the real
+environment over `data/sync.env`. If a proxy is set (`https_proxy`), the sync
+reaches Postgres through it.
+
+**Sync interval:** 900 seconds, deliberately. Neon's free plan allows 100
+CU-hours per project a month, and its compute (at least 0.25 CU) sleeps after
+5 idle minutes. Each sync keeps it awake for about 5 minutes: some 60 CU-hours
+a month, too much to shorten in a project shared with something else. A
+dedicated Neon project allows a shorter interval, to about 600 seconds (90
+CU-hours). Under 300 seconds it would never sleep (180 CU-hours), which is over
+the free quota for any project. Reads count too: Postgres also stays awake
+while the Render service is awake.
+
+**Render's free plan** stops the service after 15 minutes without visitors; the
+next visit takes up to a minute to wake it. Collection and syncing carry on
+regardless. Don't add a pinger to keep it awake: that would use up Neon's quota.
+
+**To check it:**
+
+```bash
+curl https://YOUR-SERVICE.onrender.com/api/health   # "database":true, sync_age_seconds
+curl https://YOUR-SERVICE.onrender.com/api/state    # "ready":true, "hosted":{...}
+```
+
+`/api/health` is 200 whenever the server is up; `"database":false` means that
+nothing has been synced or Postgres can't be reached (see `reason`).
 
 ## Coverage and gaps
 
@@ -172,5 +228,5 @@ python3 -m unittest discover tests
 
 Covers entry-window/threshold logic, fee math against Kalshi's table, ride
 sizing, settlement, recorder-loop error handling, gaps and backfill, database
-upgrades, shutdown, the profitability report, and the dashboard's API (which
-is tested over loopback). No network access.
+upgrades, shutdown, the profitability report, the dashboard's API (which is
+tested over loopback), and the public copy and its sync. No network access.

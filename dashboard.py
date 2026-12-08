@@ -12,6 +12,9 @@ Usage:
     python3 dashboard.py [--host 127.0.0.1] [--port 8765] [--db PATH]
 
 Environment: DASHBOARD_HOST, DASHBOARD_PORT, DASHBOARD_DB.
+
+With DATABASE_URL set it is the public copy instead: it serves the state that
+sync_state.py last put in Postgres (needs psycopg), and says how old that is.
 """
 
 import argparse
@@ -44,6 +47,8 @@ STALE_PRICE_SECONDS = 45.0  # older prices aren't shown as current
 CACHE_SECONDS = 1.0         # many open tabs cost no more than one
 COVERAGE_SECONDS = 60.0     # coverage looks at every interval; it can wait
 DB_TIMEOUT = 2.0
+HOSTED_CACHE_SECONDS = 10.0
+HOSTED_WAIT_SECONDS = 3.0   # Render gives a health check five seconds
 
 log = logging.getLogger("dashboard")
 
@@ -366,6 +371,14 @@ def coverage(db, now):
             "missed": max(0, expected - r["n"] - filled)}
 
 
+def heartbeat_status(age):
+    if age is None:
+        return "none"
+    if age <= DELAYED_SECONDS:
+        return "alive"
+    return "delayed" if age <= tracker.ALIVE_SECONDS else "down"
+
+
 def collector_status(db, now, disabled):
     meta = tracker.get_meta(db)
 
@@ -375,14 +388,9 @@ def collector_status(db, now, disabled):
 
     beat = stamp("last_poll_ts")
     age = None if beat is None else now.timestamp() - beat
-    if age is not None and age <= DELAYED_SECONDS:
-        status = "alive"
-    elif disabled:
+    status = heartbeat_status(age)
+    if disabled and status != "alive":
         status = "disabled"
-    elif age is None:
-        status = "none"
-    else:
-        status = "delayed" if age <= tracker.ALIVE_SECONDS else "down"
     gaps = db.execute("SELECT COUNT(*) n FROM gaps").fetchone()["n"]
     return {
         "status": status, "heartbeat": beat, "heartbeat_age": age,
@@ -471,6 +479,105 @@ class StateSource:
             # The page sets its clock by this.
             return {**self.state, "server_now": time.time()}
 
+# --------------------------------------------------------------------------
+# Public copy (Postgres)
+# --------------------------------------------------------------------------
+
+def hosted_state(stored, synced_at, now):
+    """A synced state as of `now` (unix seconds): whatever depends on the
+    clock is worked out again, so that old data never looks current."""
+    state = {**stored, "server_now": now, "hosted": {
+        "synced_at": synced_at, "sync_age_seconds": max(0.0, now - synced_at)}}
+
+    c = state["collector"] = dict(stored["collector"])
+    if c["heartbeat"] is not None:
+        c["heartbeat_age"] = now - c["heartbeat"]
+        if c["status"] not in ("disabled", "none"):
+            c["status"] = heartbeat_status(c["heartbeat_age"])
+
+    if stored["live"] is None:
+        return state
+    live = state["live"] = dict(stored["live"])
+    live["remaining"] = live["close"] - now
+    fresh = False
+    if live["prices"] is not None:
+        fresh = (live["remaining"] > 0
+                 and now - live["prices"]["ts"] <= STALE_PRICE_SECONDS)
+        live["prices"] = {**live["prices"], "fresh": fresh}
+    live["strategies"] = []
+    for old in stored["live"]["strategies"]:
+        phase = window_phase(old, live["remaining"], live["result"])
+        met = old["threshold_met"] if phase == "in" and fresh else None
+        s = {**old, "phase": phase, "threshold_met": met}
+        if s["state"] == "waiting" and (phase, met) != (
+                old["phase"], old["threshold_met"]):
+            s["text"] = "not known until the next sync"
+        live["strategies"].append(s)
+    return state
+
+
+def connect_postgres(url, **kwargs):
+    import psycopg  # only the public copy and its sync need it
+    return psycopg.connect(url, connect_timeout=10, keepalives_idle=10,
+                           keepalives_interval=5, keepalives_count=2, **kwargs)
+
+
+class HostedSource:
+    """StateSource for the public copy. Loads in the background, so that a
+    slow Postgres can't hold up health checks."""
+
+    def __init__(self, url, connect=connect_postgres):
+        self.url = url
+        self.connect = connect
+        self.lock = threading.Lock()
+        self.row = None     # (state, synced_at), if the last load found one
+        self.reason = "unreachable"
+        self.loaded = None
+        self.loader = None  # the thread, while loading
+
+    def load(self):
+        row = None
+        try:
+            with self.connect(self.url) as db:
+                if db.execute("SELECT to_regclass('kalshi_dashboard_state')"
+                              ).fetchone()[0] is not None:
+                    row = db.execute("SELECT state, synced_at FROM"
+                                     " kalshi_dashboard_state WHERE id = 1"
+                                     ).fetchone()
+            reason = "no_data"
+        except Exception as e:
+            # Not the message, which can quote the URL.
+            log.warning("can't read Postgres: %s", type(e).__name__)
+            row, reason = None, "unreachable"
+        with self.lock:
+            self.row, self.reason = row, reason
+            self.loaded = time.monotonic()
+            self.loader = None
+
+    def get(self):
+        with self.lock:
+            if self.loader is None and (
+                    self.loaded is None or time.monotonic() - self.loaded
+                    >= HOSTED_CACHE_SECONDS):
+                self.loader = threading.Thread(target=self.load, daemon=True)
+                self.loader.start()
+            loader = self.loader
+        if loader is not None:
+            loader.join(HOSTED_WAIT_SECONDS)
+        with self.lock:
+            row, reason = self.row, self.reason
+            if loader is not None and self.loader is loader:
+                row, reason = None, "unreachable"  # still waiting
+        now = time.time()
+        if row is not None:
+            return hosted_state(row[0], row[1].timestamp(), now)
+        message = ("Nothing has been synced to this public copy yet."
+                   if reason == "no_data" else
+                   "The public copy's database can't be reached right now; "
+                   "retrying.")
+        return {"ready": False, "reason": reason, "message": message,
+                "server_now": now, "simulation": True}
+
 
 def health(state):
     out = {"ok": True, "simulation": True, "database": state["ready"],
@@ -478,6 +585,8 @@ def health(state):
     if state["ready"]:
         out["collector"] = state["collector"]["status"]
         out["heartbeat_age"] = state["collector"]["heartbeat_age"]
+        if "hosted" in state:
+            out["sync_age_seconds"] = state["hosted"]["sync_age_seconds"]
     else:
         out["collector"] = "unknown"
         out["reason"] = state["reason"]
@@ -575,14 +684,23 @@ def main(argv=None):
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(levelname)s %(message)s")
+    url = env("DATABASE_URL")
+    if url:
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            print("DATABASE_URL is set, but psycopg isn't installed: "
+                  "pip install -r requirements.txt", file=sys.stderr)
+            return 1
+    source = HostedSource(url) if url else StateSource(args.db)
     try:
-        server = Server((args.host, args.port), StateSource(args.db))
+        server = Server((args.host, args.port), source)
     except (OSError, OverflowError) as e:
         print(f"Can't listen on {args.host}:{args.port}: {e}", file=sys.stderr)
         return 1
     with server:
         log.info("dashboard on http://%s:%d/ reading %s (simulation only)",
-                 args.host, args.port, args.db)
+                 args.host, args.port, "Postgres" if url else args.db)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -1,0 +1,38 @@
+[Unit]
+Description=Kalshi BTC 15-minute tracker public sync (simulation only)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hatch/workspace/kalshi-btc15-tracker
+# 900s keeps Neon's free compute within its quota; see README.
+ExecStart=/home/hatch/workspace/kalshi-btc15-tracker/.venv/bin/python sync_state.py --interval 900
+EnvironmentFile=-/home/hatch/workspace/kalshi-btc15-tracker/data/sync.env
+Restart=always
+RestartSec=10
+# Not configured: retrying won't help.
+RestartPreventExitStatus=2
+TimeoutStopSec=10
+
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HTTP_PROXY=http://hatch-egress-proxy:3128
+Environment=HTTPS_PROXY=http://hatch-egress-proxy:3128
+Environment=http_proxy=http://hatch-egress-proxy:3128
+Environment=https_proxy=http://hatch-egress-proxy:3128
+Environment=NO_PROXY=localhost,127.0.0.1,::1
+Environment=SSL_CERT_FILE=/run/hatch/egress-tls/ca-bundle.pem
+
+UMask=0007
+MemoryMax=192M
+CPUQuota=25%
+TasksMax=16
+NoNewPrivileges=true
+# Root keeps only the right to read files.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+
+[Install]
+WantedBy=default.target
