@@ -47,6 +47,24 @@ DB_TIMEOUT = 2.0
 
 log = logging.getLogger("dashboard")
 
+
+def accepts_gzip(header):
+    """True if Accept-Encoding allows gzip (a bare substring check would
+    wrongly gzip for 'gzip;q=0' and miss an uppercase 'GZIP' token)."""
+    for part in header.split(","):
+        token, _, params = part.strip().partition(";")
+        if token.strip().lower() != "gzip":
+            continue
+        for param in params.split(";"):
+            name, _, value = param.strip().partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    return float(value) > 0
+                except ValueError:
+                    return False
+        return True
+    return False
+
 # --------------------------------------------------------------------------
 # Database (read-only)
 # --------------------------------------------------------------------------
@@ -498,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
         return as_json({"error": "not found"}, 404)
 
     def send_body(self, status, kind, body):
-        zipped = "gzip" in self.headers.get("Accept-Encoding", "")
+        zipped = accepts_gzip(self.headers.get("Accept-Encoding", ""))
         if zipped:
             body = gzip.compress(body, 5)
         self.send_response(status)
