@@ -329,6 +329,23 @@ class Health(DbCase):
         self.assertEqual(status(400), "down")
         self.assertEqual(status(400, disabled=True), "disabled")
 
+    def test_alert(self):
+        db = self.create()
+        self.assertEqual(self.state()["alert"]["title"],
+                         "Nothing collected yet")
+        for age, disabled, level, word in [
+                (20, False, None, ""), (200, False, "warn", "delayed"),
+                (400, False, "bad", "DOWN"), (400, True, "warn", "off")]:
+            beat = NOW - timedelta(seconds=age)
+            tracker.set_meta(db, last_poll_ts=beat.isoformat())
+            alert = self.state(disabled=disabled)["alert"]
+            if level is None:
+                self.assertIsNone(alert)
+                continue
+            self.assertEqual((alert["level"], alert["since"]),
+                             (level, beat.timestamp()))
+            self.assertIn(word, alert["title"])
+
     def test_disabled_marker(self):
         self.create()
         (self.path.parent / "collector.disabled").touch()

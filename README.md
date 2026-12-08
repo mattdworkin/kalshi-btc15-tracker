@@ -36,7 +36,8 @@ sudo sh deploy/install.sh                     # collector + dashboard
 systemctl status kalshi-btc15-tracker         # is it running?
 ```
 
-Installing is idempotent. After the VM is replaced, or the code or a unit
+Installing is idempotent, and leaves alone any service already running the
+current code. After the VM is replaced, or the code or a unit
 file changes, run it again; collection resumes from the existing
 database. To run in the foreground instead: `python3 tracker.py run
 [--log-file PATH]` (Ctrl-C stops). Don't run both.
@@ -109,10 +110,12 @@ row of `kalshi_dashboard_state`. `dashboard.py` with `DATABASE_URL` set serves
 that row instead of SQLite. Anyone with the URL can view it.
 
 The public copy is only as new as the last sync. Ages, the countdown, price
-freshness and collector status are worked out again for each request, and a
-banner appears once the sync is over two minutes old. So between syncs even a
-healthy collector drifts to "Delayed", then "Not running?". With no row, or no
-Postgres, the page says so and shows no data.
+freshness and heartbeat age are worked out again for each request. The page
+always says when it was last updated and shows the collector's status as of
+then; a red STALE banner appears when the sync is over 20 minutes old. (In the
+API, `collector.status` goes by the heartbeat's age now, so between syncs it
+drifts to `down`; `hosted.collector_at_sync` and `alert` don't.) With no row,
+or no Postgres, the page says so and shows no data.
 
 1. **Neon:** create a project and copy its connection string.
 2. **Render:** New > Blueprint, pick this repo (`render.yaml`), and enter the
@@ -213,8 +216,10 @@ fee multiplier is 1 (`GET /series/KXBTC15M`).
 - Intervals close on the quarter hour (:00/:15/:30/:45 ET) and the next
   opens immediately; one window is open at a time. Trading pauses during
   Kalshi's Thursday 3–5am ET maintenance — the tracker waits it out.
-- Polling every 5s (2s inside strategy windows) with exponential backoff
-  on errors — 2s sustained polling drew HTTP 429s in live testing.
+- Polling every 5s (2s inside strategy windows, until both have entered) —
+  2s sustained polling drew HTTP 429s in live testing. Failed polls back off
+  exponentially with jitter, up to about a minute, but wake for the entry
+  window. A `Retry-After` (up to 5 minutes) holds back every request.
 - **Not verified live:** backfill uses `GET /markets?series_ticker=…&status=
   settled&min_close_ts=…&max_close_ts=…&limit=…&cursor=…` (unix seconds).
   Kalshi may refuse `status=settled` with close-time filters; on HTTP 400 the
@@ -226,7 +231,7 @@ fee multiplier is 1 (`GET /series/KXBTC15M`).
 python3 -m unittest discover tests
 ```
 
-Covers entry-window/threshold logic, fee math against Kalshi's table, ride
+Covers the installer (with stub system commands), entry-window/threshold logic, fee math against Kalshi's table, ride
 sizing, settlement, recorder-loop error handling, gaps and backfill, database
 upgrades, shutdown, the profitability report, the dashboard's API (which is
 tested over loopback), and the public copy and its sync. No network access.

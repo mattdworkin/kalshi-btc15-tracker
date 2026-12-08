@@ -2,8 +2,8 @@
 Description=Kalshi BTC 15-minute tracker public sync (simulation only)
 Wants=network-online.target
 After=network-online.target
-StartLimitIntervalSec=300
-StartLimitBurst=10
+# Never give up: data/sync.env or .venv may turn up later.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -12,9 +12,7 @@ WorkingDirectory=/home/hatch/workspace/kalshi-btc15-tracker
 ExecStart=/home/hatch/workspace/kalshi-btc15-tracker/.venv/bin/python sync_state.py --interval 900
 EnvironmentFile=-/home/hatch/workspace/kalshi-btc15-tracker/data/sync.env
 Restart=always
-RestartSec=10
-# Not configured: retrying won't help.
-RestartPreventExitStatus=2
+RestartSec=30
 TimeoutStopSec=10
 
 Environment=PYTHONUNBUFFERED=1

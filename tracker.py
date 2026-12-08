@@ -15,10 +15,13 @@ Usage:
 """
 
 import argparse
+import email.utils
+import http.client
 import json
 import logging
 import logging.handlers
 import math
+import random
 import signal
 import sqlite3
 import sys
@@ -37,6 +40,12 @@ API_BASE = "https://external-api.kalshi.com/trade-api/v2"
 SERIES_TICKER = "KXBTC15M"
 DB_PATH = Path(__file__).parent / "data" / "tracker.db"
 POLL_SECONDS = 5.0          # snapshot cadence (2s polling drew HTTP 429s)
+API_TIMEOUT = 10.0          # a third of the entry window
+RETRY_SECONDS = 5.0         # after a failed poll; doubles each time...
+RETRY_429_SECONDS = 10.0    # ...starting here if Kalshi says to slow down...
+RETRY_MAX_SECONDS = 60.0    # ...up to this
+RETRY_WINDOW_SECONDS = 5.0  # longest wait inside the 30s entry window
+RETRY_AFTER_MAX = 300.0     # don't let a bad Retry-After stop collection
 SETTLE_SECONDS = 30.0       # how often to check just-closed intervals
 OLD_SETTLE_SECONDS = 900.0  # how often to also check STALE_SECONDS-old ones
 STALE_SECONDS = 3600.0      # closed this long without a result: stop waiting
@@ -51,6 +60,7 @@ ALIVE_SECONDS = 300.0       # heartbeat older than this: collector looks dead
 BACKFILL_SECONDS = 60.0     # one request per pass, at most this often
 BACKFILL_MAX_DELAY = 960.0  # ...slowing to this while requests fail
 BACKFILL_RETRY_SECONDS = 900.0     # rescan a gap whose results aren't posted
+BACKFILL_RECENT_SECONDS = 120.0    # ...or this, for half an hour after the gap
 BACKFILL_GIVE_UP_SECONDS = 86400.0  # stop rescanning this long after the gap
 BACKFILL_PAGE = 200         # markets per request
 LOG_BYTES = 5_000_000       # --log-file rotation: 5 MB x 3 old files
@@ -108,11 +118,72 @@ def setup_logging(log_file=None):
 # Kalshi public API (no auth for market data)
 # --------------------------------------------------------------------------
 
+class RateLimited(OSError):
+    """Not sent: an earlier response's Retry-After hasn't run out."""
+
+    def __init__(self, wait):
+        super().__init__(f"waiting {wait:.0f}s as Kalshi's Retry-After asked")
+        self.retry_after = wait
+
+
+hold_until = 0.0  # time.monotonic() before which nothing is sent
+
+
+def parse_retry_after(value):
+    """Seconds to wait, from a Retry-After header (seconds or a date)."""
+    value = (value or "").strip()
+    if value.isdecimal():
+        seconds = float(value)
+    else:
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return min(max(seconds, 0.0), RETRY_AFTER_MAX)
+
+
 def api_get(path):
+    global hold_until
+    wait = hold_until - time.monotonic()
+    if wait > 0:
+        raise RateLimited(wait)
     req = urllib.request.Request(
         API_BASE + path, headers={"User-Agent": "kalshi-btc15-tracker/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=API_TIMEOUT) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        e.retry_after = parse_retry_after(e.headers.get("Retry-After"))
+        if e.retry_after:  # polls, settlement and backfill all wait
+            hold_until = time.monotonic() + e.retry_after
+        e.close()
+        raise
+
+
+def retry_delay(failures, error, now):
+    """Seconds to wait after the latest of `failures` polls in a row failed.
+
+    Exponential with jitter, but never sleeps through an entry window unless
+    Kalshi's Retry-After says to.
+    """
+    limited = isinstance(error, urllib.error.HTTPError) and error.code == 429
+    base = RETRY_429_SECONDS if limited else RETRY_SECONDS
+    delay = min(base * 2 ** min(failures - 1, 10), RETRY_MAX_SECONDS)
+    delay *= random.uniform(0.75, 1.25)
+    elapsed = now.timestamp() % INTERVAL_SECONDS
+    opens = INTERVAL_SECONDS - max(s["window_start"] for s in STRATEGIES)
+    closes = INTERVAL_SECONDS - min(s["window_end"] for s in STRATEGIES)
+    if opens <= elapsed <= closes:
+        delay = min(delay, RETRY_WINDOW_SECONDS * random.uniform(0.75, 1))
+    elif elapsed < opens < elapsed + delay:
+        delay = opens - elapsed + random.uniform(0, 2)
+    asked = getattr(error, "retry_after", None)
+    if asked:
+        delay = max(delay, asked + random.uniform(0, 1))
+    return delay
 
 
 def fetch_open_market():
@@ -580,7 +651,10 @@ def backfill_pass(db, now):
     elif not cursor:  # saw everything there is for now
         pages = 0
         done = int(ts - epoch(gap["gap_end"]) > BACKFILL_GIVE_UP_SECONDS)
-        next_try = ts + BACKFILL_RETRY_SECONDS
+        # Just-closed intervals' results are usually minutes away.
+        recent = ts - epoch(gap["gap_end"]) < 1800
+        next_try = ts + (BACKFILL_RECENT_SECONDS if recent
+                         else BACKFILL_RETRY_SECONDS)
     backfilled = gap["intervals_missed"] - left
     db.execute(
         "UPDATE gaps SET backfilled=?, done=?, next_try=?, cursor=?, pages=?"
@@ -628,9 +702,13 @@ def poll_once(db, current):
     snap = record_snapshot(db, market, now)
     maybe_enter(db, snap)
     heartbeat(db, now, snapshot=True)
-    # Poll faster inside strategy windows so entries aren't missed.
+    # Poll faster inside strategy windows so entries aren't missed, until
+    # every strategy has entered.
+    entered = {r["strategy"] for r in db.execute(
+        "SELECT strategy FROM trades WHERE ticker=?", (market["ticker"],))}
     in_window = any(s["window_end"] - 5 <= snap["seconds_remaining"]
-                    <= s["window_start"] + 5 for s in STRATEGIES)
+                    <= s["window_start"] + 5 for s in STRATEGIES
+                    if s["name"] not in entered)
     return market["ticker"], 2.0 if in_window else POLL_SECONDS
 
 
@@ -685,7 +763,7 @@ def run(db, db_path=None, stop=None):
 
 def record_forever(conn, db_path, stop):
     current = None
-    backoff = 10
+    failures = 0
     started = False
     next_settle = next_old_settle = next_backfill = time.monotonic()
     backfill_delay = BACKFILL_SECONDS
@@ -698,22 +776,26 @@ def record_forever(conn, db_path, stop):
                 set_meta(db, version=VERSION, collector_started_ts=datetime.now(
                     timezone.utc).isoformat())
                 started = True
+            tick = time.monotonic()
+            # Poll first: after a restart, don't let a pile of settlement
+            # checks hold up recording. If it fails, send nothing else.
+            current, delay = poll_once(db, current)
+            if failures:
+                log.info("polling again after %d failed attempt(s)", failures)
+            failures = 0
+            now = datetime.now(timezone.utc)
             # Kalshi posts results some time after the close, so keep checking
             # rather than only at rollover: the ride strategy needs the result
             # before its next entry window, ~2 minutes after the close.
-            tick = time.monotonic()
             if tick >= next_settle:
                 next_settle = tick + SETTLE_SECONDS
                 max_age = STALE_SECONDS
-                if tick >= next_old_settle:
+                if tick >= next_old_settle and entry_window_passed(now):
                     next_old_settle = tick + OLD_SETTLE_SECONDS
                     max_age = None
                 settle_finished(db, max_age, stop)
                 if stop and stop.requested:
                     break
-            current, delay = poll_once(db, current)
-            backoff = 10
-            now = datetime.now(timezone.utc)
             if tick >= next_backfill and entry_window_passed(now):
                 next_backfill = tick + backfill_delay
                 if backfill_pass(db, now):
@@ -723,10 +805,11 @@ def record_forever(conn, db_path, stop):
                                          BACKFILL_MAX_DELAY)
                 next_backfill = tick + backfill_delay
         except Exception as e:  # API or SQLite trouble: keep recording
-            delay = backoff
-            backoff = min(backoff * 2, 120)
-            expected = isinstance(e, (OSError, sqlite3.Error, ValueError))
-            log.warning("poll failed: %r; retrying in %ss", e, delay,
+            failures += 1
+            delay = retry_delay(failures, e, datetime.now(timezone.utc))
+            expected = isinstance(e, (OSError, sqlite3.Error, ValueError,
+                                      http.client.HTTPException))
+            log.warning("poll failed: %r; retrying in %.1fs", e, delay,
                         exc_info=not expected)
             recover(conn, db_path, e)
         pause(delay, stop)

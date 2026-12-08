@@ -71,7 +71,8 @@ class HostedState(DbCase):
     def test_just_synced_is_unchanged(self):
         state = self.after(0)
         self.assertEqual(state.pop("hosted"), {
-            "synced_at": NOW.timestamp(), "sync_age_seconds": 0})
+            "synced_at": NOW.timestamp(), "sync_age_seconds": 0,
+            "collector_at_sync": "alive", "new_day": False})
         self.assertEqual(state, self.stored)
 
     def test_clock(self):
@@ -87,6 +88,52 @@ class HostedState(DbCase):
             c = self.after(seconds)["collector"]
             self.assertEqual((c["heartbeat_age"], c["status"]),
                              (seconds + 10, status))
+
+    def test_no_alert_between_normal_syncs(self):
+        # The heartbeat is old by now, but only for want of a sync.
+        for seconds in (0, 400, 900, 1200):
+            self.assertIsNone(self.after(seconds)["alert"])
+
+    def test_overdue_sync_is_stale(self):
+        alert = self.after(66 * 60)["alert"]
+        self.assertEqual((alert["level"], alert["since"]),
+                         ("bad", NOW.timestamp()))
+        self.assertIn("STALE", alert["title"])
+
+    def test_collector_down_at_the_sync(self):
+        beat = NOW.timestamp() - 1000
+        self.stored["collector"].update(status="down", heartbeat=beat)
+        del self.stored["alert"]  # as synced by an older version
+        alert = self.after(10)["alert"]
+        self.assertEqual((alert["level"], alert["since"]), ("bad", beat))
+        self.assertIn("COLLECTOR DOWN", alert["title"])
+        alert = self.after(5000)["alert"]
+        self.assertEqual(alert["since"], beat)
+        self.assertIn("STALE", alert["title"])
+
+    def test_new_eastern_day_since_the_sync(self):
+        # NOW is noon ET.
+        self.assertFalse(self.after(12 * 3600 - 1)["hosted"]["new_day"])
+        self.assertTrue(self.after(12 * 3600)["hosted"]["new_day"])
+
+    def test_slow_reload_serves_the_row_it_has(self):
+        postgres = FakePostgres((self.stored, NOW))
+        source = dashboard.HostedSource(URL, postgres)
+        self.assertTrue(source.get()["ready"])
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(url):
+            go.wait(10)
+            return postgres
+
+        source.connect = slow
+        with mock.patch.object(dashboard, "HOSTED_CACHE_SECONDS", 0), \
+                mock.patch.object(dashboard, "HOSTED_WAIT_SECONDS", 0.01):
+            self.assertTrue(source.get()["ready"])
+            loader = source.loader
+        go.set()
+        loader.join(10)
 
     def test_disabled_and_none_are_kept(self):
         self.stored["collector"]["status"] = "disabled"

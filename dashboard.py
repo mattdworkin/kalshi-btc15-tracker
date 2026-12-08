@@ -48,6 +48,7 @@ CACHE_SECONDS = 1.0         # many open tabs cost no more than one
 COVERAGE_SECONDS = 60.0     # coverage looks at every interval; it can wait
 DB_TIMEOUT = 2.0
 HOSTED_CACHE_SECONDS = 10.0
+SYNC_OVERDUE_SECONDS = 1200.0  # syncs are 900s apart; allow one some retries
 HOSTED_WAIT_SECONDS = 3.0   # Render gives a health check five seconds
 
 log = logging.getLogger("dashboard")
@@ -379,6 +380,45 @@ def heartbeat_status(age):
     return "delayed" if age <= tracker.ALIVE_SECONDS else "down"
 
 
+def make_alert(status, heartbeat, hosted=None):
+    """The banner for the top of the page, or None if all is well.
+
+    status: the collector's, as of the last sync if `hosted`.
+    since: when the data stopped (unix seconds); the page shows its age.
+    """
+    overdue = hosted and hosted["sync_age_seconds"] > SYNC_OVERDUE_SECONDS
+    if overdue and status != "disabled":
+        since = hosted["synced_at"]
+        detail = ("This page should update every 15 minutes, but the sync has "
+                  "stopped. The collector may be down too.")
+        if status == "down":
+            since = heartbeat
+            detail = ("The collector was down at the last sync, and the sync "
+                      "has stopped too.")
+        return {"level": "bad", "title": "STALE DATA — not updating",
+                "since": since, "detail": detail}
+    if status == "down":
+        return {"level": "bad", "title": "COLLECTOR DOWN — not recording",
+                "since": heartbeat,
+                "detail": "Intervals are being missed. Everything below is "
+                          "the last recorded data."}
+    if status == "delayed":
+        return {"level": "warn", "title": "Collector delayed",
+                "since": heartbeat,
+                "detail": "Kalshi may be refusing requests, or the collector "
+                          "may be restarting."}
+    if status == "disabled":
+        return {"level": "warn", "title": "Collection is turned off",
+                "since": heartbeat,
+                "detail": "data/collector.disabled is present. Showing "
+                          "recorded history."}
+    if status == "none":
+        return {"level": "warn", "title": "Nothing collected yet",
+                "since": None,
+                "detail": "The collector has not written a heartbeat."}
+    return None
+
+
 def collector_status(db, now, disabled):
     meta = tracker.get_meta(db)
 
@@ -427,14 +467,16 @@ def build_state(db, now, cache=None, disabled=False):
         cache["coverage"] = coverage(db, now)
         cache["coverage_key"] = quarter
 
+    collector = collector_status(db, now, disabled)
     return {
         "ready": True, "simulation": True, "server_now": now.timestamp(),
+        "alert": make_alert(collector["status"], collector["heartbeat"]),
         "timezone": "America/New_York", "week_days": WEEK_DAYS,
         "live": live_interval(db, now),
         "strategies": strategy_cards(db, now, cache["history"]),
         "intervals": recent_intervals(db),
         "trades": recent_trades(db),
-        "collector": collector_status(db, now, disabled),
+        "collector": collector,
         "coverage": cache["coverage"]}
 
 
@@ -483,13 +525,25 @@ class StateSource:
 # Public copy (Postgres)
 # --------------------------------------------------------------------------
 
+def eastern_day(seconds):
+    return datetime.fromtimestamp(seconds, EASTERN).date()
+
+
 def hosted_state(stored, synced_at, now):
     """A synced state as of `now` (unix seconds): whatever depends on the
     clock is worked out again, so that old data never looks current."""
-    state = {**stored, "server_now": now, "hosted": {
-        "synced_at": synced_at, "sync_age_seconds": max(0.0, now - synced_at)}}
-
-    c = state["collector"] = dict(stored["collector"])
+    c = dict(stored["collector"])
+    at_sync = c["status"]
+    hosted = {
+        "synced_at": synced_at, "sync_age_seconds": max(0.0, now - synced_at),
+        # Between syncs any heartbeat looks old, so this is what tells a
+        # collector that is down from one we just haven't heard from.
+        "collector_at_sync": at_sync,
+        # Since the sync a new ET day began: its "today" is another day.
+        "new_day": (eastern_day(now) != eastern_day(synced_at))}
+    state = {**stored, "server_now": now, "hosted": hosted,
+             "collector": c,
+             "alert": make_alert(at_sync, c["heartbeat"], hosted)}
     if c["heartbeat"] is not None:
         c["heartbeat_age"] = now - c["heartbeat"]
         if c["status"] not in ("disabled", "none"):
@@ -566,8 +620,9 @@ class HostedSource:
             loader.join(HOSTED_WAIT_SECONDS)
         with self.lock:
             row, reason = self.row, self.reason
-            if loader is not None and self.loader is loader:
-                row, reason = None, "unreachable"  # still waiting
+            if loader is not None and self.loader is loader and row is None:
+                # Still waiting. (A row we have is served: it shows its age.)
+                reason = "unreachable"
         now = time.time()
         if row is not None:
             return hosted_state(row[0], row[1].timestamp(), now)
@@ -587,6 +642,7 @@ def health(state):
         out["heartbeat_age"] = state["collector"]["heartbeat_age"]
         if "hosted" in state:
             out["sync_age_seconds"] = state["hosted"]["sync_age_seconds"]
+            out["collector_at_sync"] = state["hosted"]["collector_at_sync"]
     else:
         out["collector"] = "unknown"
         out["reason"] = state["reason"]

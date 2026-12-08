@@ -1,4 +1,5 @@
 import contextlib
+import http.client
 import io
 import json
 import logging
@@ -265,6 +266,8 @@ class RunLoop(DbTestCase):
 
         with mock.patch.object(tracker, "fetch_open_market",
                                side_effect=polls), \
+                mock.patch.object(tracker, "retry_delay",
+                                  lambda failures, e, now: 10 * failures), \
                 mock.patch.object(tracker.time, "sleep", sleep), \
                 self.assertRaises(StopLoop):
             tracker.run(self.db)
@@ -305,9 +308,41 @@ class RunLoop(DbTestCase):
     def test_startup_settles_intervals_left_from_days_ago(self):
         self.interval("OLD", -3 * 86400)
         self.markets["OLD"] = {"result": "no"}
-        self.run_loop([None], 1)
+        with mock.patch.object(tracker, "entry_window_passed",
+                               return_value=False):
+            self.run_loop([None], 1)
+        self.assertEqual(self.fetched, [])  # not at the cost of an entry
+        with mock.patch.object(tracker, "entry_window_passed",
+                               return_value=True):
+            self.run_loop([None], 1)
         row = self.db.execute("SELECT settled FROM intervals").fetchone()
         self.assertEqual(row["settled"], 1)
+
+    def test_failed_poll_sends_nothing_else_and_keeps_state(self):
+        self.interval("A", -60)
+        self.markets["A"] = {"result": "no"}
+        live = self.market("LIVE", 300)
+        errors = [http.client.RemoteDisconnected("closed"),
+                  http.client.IncompleteRead(b""), TimeoutError()]
+        sleeps = self.run_loop([live, *errors, live], 5)
+        self.assertEqual(sleeps, [tracker.POLL_SECONDS, 10, 20, 30,
+                                  tracker.POLL_SECONDS])
+        self.assertEqual(self.fetched, ["A"])
+        self.assertEqual([self.db.execute(
+            f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("intervals", "snapshots")], [2, 2])
+
+    def test_failed_first_poll_does_not_settle(self):
+        self.interval("A", -60)
+        self.run_loop([OSError("down")], 1)
+        self.assertEqual(self.fetched, [])
+
+    def test_polls_fast_in_window_until_both_have_entered(self):
+        for ask, delay in [("0.5500", 2.0), ("0.8000", tracker.POLL_SECONDS)]:
+            market = {**self.market("LIVE", 765), "yes_ask_dollars": ask}
+            with mock.patch.object(tracker, "fetch_open_market",
+                                   return_value=market):
+                self.assertEqual(tracker.poll_once(self.db, None)[1], delay)
 
     def test_survives_malformed_json(self):
         bad = json.JSONDecodeError("Expecting value", "<html>", 0)
@@ -333,6 +368,87 @@ class RunLoop(DbTestCase):
             sleeps = self.run_loop([self.market("LIVE", 300)] * 8, 8)
         self.assertEqual(sleeps, [tracker.POLL_SECONDS] * 8)
         self.assertLess(backfill.call_count, 5)
+
+
+class Retry(unittest.TestCase):
+    QUARTER = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        p = mock.patch.object(tracker, "hold_until", 0.0)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def error(self, code, **headers):
+        err = urllib.error.HTTPError(
+            "http://x", code, "err",
+            {k.replace("_", "-"): v for k, v in headers.items()},
+            io.BytesIO())
+        self.addCleanup(err.close)
+        return err
+
+    def delay(self, failures, error=None, elapsed=600):
+        return tracker.retry_delay(failures, error or OSError(),
+                                   self.QUARTER + timedelta(seconds=elapsed))
+
+    def test_exponential_and_capped(self):
+        with mock.patch.object(tracker.random, "uniform", return_value=1):
+            self.assertEqual([self.delay(n) for n in (1, 2, 3, 4, 5, 10**6)],
+                             [5, 10, 20, 40, 60, 60])
+            limited = self.error(429)
+            limited.retry_after = None
+            self.assertEqual([self.delay(n, limited) for n in (1, 2)],
+                             [10, 20])
+
+    def test_jitter(self):
+        delays = {self.delay(3) for _ in range(50)}
+        self.assertGreater(len(delays), 10)
+        self.assertTrue(all(15 <= d <= 25 for d in delays))
+
+    def test_does_not_sleep_through_the_entry_window(self):
+        for elapsed in (60, 90, 119):  # the window is 120-150s in
+            for _ in range(50):
+                wake = elapsed + self.delay(8, elapsed=elapsed)
+                self.assertLessEqual(wake, 122)
+        for elapsed in (120, 135, 150):
+            for _ in range(50):
+                d = self.delay(8, elapsed=elapsed)
+                self.assertTrue(3 <= d <= 5, d)
+        self.assertGreater(self.delay(8, elapsed=151), 40)
+
+    def test_retry_after_is_honored_even_in_the_window(self):
+        e = self.error(429)
+        e.retry_after = 40.0
+        self.assertGreaterEqual(self.delay(1, e, elapsed=130), 40)
+
+    def test_parse_retry_after(self):
+        self.assertEqual([tracker.parse_retry_after(v) for v in
+                          ("7", " 0 ", "999999", None, "", "soon")],
+                         [7, 0, tracker.RETRY_AFTER_MAX, None, None, None])
+        later = datetime.now(timezone.utc) + timedelta(seconds=60)
+        got = tracker.parse_retry_after(
+            later.strftime("%a, %d %b %Y %H:%M:%S GMT"))
+        self.assertTrue(55 < got <= 60, got)
+        self.assertEqual(tracker.parse_retry_after(
+            "Tue, 01 Dec 2020 00:00:00 GMT"), 0)
+
+    def test_nothing_is_sent_until_retry_after_runs_out(self):
+        with mock.patch.object(tracker.urllib.request, "urlopen",
+                               side_effect=self.error(429, Retry_After="30")
+                               ) as urlopen, \
+                mock.patch.object(tracker.time, "monotonic") as clock:
+            clock.return_value = 1000.0
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                tracker.api_get("/x")
+            self.assertEqual(caught.exception.retry_after, 30)
+            clock.return_value = 1029.0
+            with self.assertRaises(tracker.RateLimited) as caught:
+                tracker.api_get("/y")  # another endpoint: same limit
+            self.assertEqual(caught.exception.retry_after, 1)
+            self.assertEqual(urlopen.call_count, 1)
+            clock.return_value = 1030.0
+            with self.assertRaises(urllib.error.HTTPError):
+                tracker.api_get("/x")
+            self.assertEqual(urlopen.call_count, 2)
 
 
 class Heartbeat(DbTestCase):
@@ -508,7 +624,10 @@ class Backfill(QuarterHourTestCase):
         empty = {"markets": [], "cursor": ""}
         self.backfill(empty)
         self.assertEqual(self.backfill(), [])  # not due again yet
-        self.backfill(empty, now=self.at(5))
+        # Soon after the gap it looks again soon; later, less often.
+        self.assertEqual(len(self.backfill(empty, now=self.at(3, 721))), 1)
+        self.backfill(empty, now=self.at(5, 1))
+        self.assertEqual(self.backfill(now=self.at(5, 600)), [])
         self.assertEqual(self.gap()["done"], 0)
         self.backfill(empty, now=self.at(3, 86401))
         self.assertEqual((self.gap()["done"], self.gap()["backfilled"]),

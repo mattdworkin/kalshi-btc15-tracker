@@ -4,17 +4,16 @@ Wants=network-online.target
 After=network-online.target
 # The marker file turns collection off for good; see README.
 ConditionPathExists=!/home/hatch/workspace/kalshi-btc15-tracker/data/collector.disabled
-# Ten crashes in five minutes means it can't run at all. Network, API and
-# database trouble doesn't count: the collector rides those out itself.
-StartLimitIntervalSec=300
-StartLimitBurst=10
+# Never give up: whatever is wrong (say, the workspace isn't mounted yet) may
+# be fixed later, and nobody is watching.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=/home/hatch/workspace/kalshi-btc15-tracker
 ExecStart=/usr/bin/python3 tracker.py run --log-file /home/hatch/workspace/kalshi-btc15-tracker/data/collector.log
 Restart=always
-RestartSec=10
+RestartSec=5
 KillMode=control-group
 TimeoutStopSec=30
 

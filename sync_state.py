@@ -208,7 +208,7 @@ def main(argv=None):
         parser.error("--interval must be from 1 to 86400 seconds")
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(asctime)s %(levelname)s %(message)s")
-    # Exit code 2 (not configured) tells systemd not to restart.
+    # Exit code 2: not configured.
     try:
         load_env(ENV_PATH, os.environ)
     except OSError as e:

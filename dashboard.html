@@ -48,6 +48,12 @@ h2 { font-size: 15px; font-weight: 600; margin: 0; }
 
 .banner { border-radius: 12px; padding: 11px 16px; background: rgba(251,179,21,.1); border: 1px solid rgba(251,179,21,.3); }
 .banner.bad { background: rgba(242,112,111,.12); border-color: rgba(242,112,111,.4); }
+/* Opaque and sticky: whatever you scroll to, you know that it's old. */
+.alerts { position: sticky; top: 0; z-index: 5; max-width: 1200px; margin: 0 auto; padding: 0 20px; }
+.alert { margin-bottom: 12px; border-radius: 12px; padding: 14px 16px; background: var(--warn); color: #0b0b0b; box-shadow: 0 6px 24px rgba(0,0,0,.6); }
+.alert.bad { background: #b3211f; color: #fff; }
+.alert b { display: block; font-size: 20px; line-height: 1.25; }
+.alert .when { font-weight: 600; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
 .head { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; margin-bottom: 14px; }
 body.offline .card { opacity: .5; } .card { transition: opacity .3s; }
@@ -118,7 +124,7 @@ footer { color: var(--ink2); font-size: 12.5px; padding-top: 22px; padding-botto
 @keyframes flash { from { background: rgba(120,160,220,.35); box-shadow: 0 0 0 4px rgba(120,160,220,.35); border-radius: 4px; } }
 @media (max-width: 820px) {
   main { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  main, header, footer { padding-left: 12px; padding-right: 12px; }
+  main, header, footer, .alerts { padding-left: 12px; padding-right: 12px; }
   .live { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .card { padding: 16px; } .scroll { margin: 0 -16px -8px; padding: 0 16px 8px; }
   .count { font-size: 50px; } .chart { height: 210px; }
@@ -134,8 +140,11 @@ footer { color: var(--ink2); font-size: 12.5px; padding-top: 22px; padding-botto
   <span class="pill"><span class="dot" id="conn-dot"></span><span id="conn">connecting…</span></span>
   <span class="sub num" id="clock"></span>
 </header>
+<div class="alerts">
+  <div class="alert bad" id="lost" role="status" hidden></div>
+  <div class="alert" id="alert" hidden><div role="alert"><b id="alert-title"></b></div><div class="when num" id="alert-when"></div><div id="alert-detail"></div></div>
+</div>
 <main>
-  <div class="banner bad wide" id="lost" role="status" hidden></div>
   <div class="banner wide" id="notice" role="status" hidden></div>
   <div class="banner wide sub" id="synced" hidden></div>
   <noscript><div class="banner wide">This page needs JavaScript.</div></noscript>
@@ -270,7 +279,9 @@ function drawLive(L) {
 
 /* ---------- strategies ---------- */
 function drawCard(i, c) {
-  const cols = [["today", "Today"], ["week", `Last ${state.week_days} days`], ["all", "All time"]], P = c.periods, all = P.all;
+  // Synced before midnight ET: "today" in the data is the day it was synced.
+  const day = state.hosted && state.hosted.new_day ? md(state.hosted.synced_at) : "";
+  const cols = [["today", day || "Today"], ["week", day ? `${state.week_days} days to ${day}` : `Last ${state.week_days} days`], ["all", "All time"]], P = c.periods, all = P.all;
   const row = (label, f) => `<tr><td class="sub">${label}</td>` + cols.map(([k]) => `<td class="r">${f(P[k], k)}</td>`).join("") + `</tr>`;
   let html = `<div class="head"><div class="name">${key(c.name)}<h2>${esc(c.name)}</h2></div><span class="sub">${c.sizing === "ride"
       ? `starts at ${dollars(c.unit, 0)}, rolls wins up to ${c.max_wins}` : `${dollars(c.unit, 0)} every entry`}</span></div>
@@ -425,10 +436,14 @@ const STATUS = {
   disabled: ["warn", "Turned off"], none: ["warn", "No heartbeat yet"],
 };
 function drawHealth(S) {
-  const c = S.collector, v = S.coverage, [tint, word] = STATUS[c.status] || ["warn", c.status];
+  const c = S.collector, v = S.coverage, h = S.hosted;
+  // The public copy only knows how the collector was at the last sync.
+  const overdue = h && S.alert && S.alert.title.startsWith("STALE");
+  const status = h ? h.collector_at_sync : c.status;
+  const [tint, word] = overdue && status !== "down" ? ["bad", "Unknown"] : STATUS[status] || ["warn", status];
   const cell = (label, value, sub) => `<div><div class="sub">${label}</div><div class="v">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
   const share = n => v && v.expected ? pct(n / v.expected, 1) : "—";
-  let html = cell("Status", `<span style="font-size:17px"><span class="dot ${tint}"></span> ${esc(word)}</span>`)
+  let html = cell("Status", `<span style="font-size:17px"><span class="dot ${tint}"></span> ${esc(word)}</span>`, h ? "at the last sync" : "")
     + cell("Last heartbeat", `<span id="beat">—</span>`, "ago")
     + cell("Live coverage", v ? share(v.live) : "—", v ? `of ${count(v.expected)} intervals` : "no completed intervals yet");
   if (v) html += cell("Recorded live", count(v.live)) + cell("Window watched", count(v.watched), "tradeable intervals")
@@ -441,24 +456,19 @@ function drawHealth(S) {
 }
 
 /* ---------- main loop ---------- */
-const SYNC_STALE = 120;
-function notice(S) {
-  const c = S.collector, h = S.hosted;
-  // Alive when synced: the sync banner explains the old heartbeat.
-  if (h && h.sync_age_seconds > SYNC_STALE && c.status === "down" && h.synced_at - c.heartbeat <= 90) return "";
-  return !S.ready ? S.message
-    : c.status === "disabled" ? "Collection is turned off (data/collector.disabled). Showing recorded history."
-    : c.status === "down" ? "The collector doesn't seem to be running. Showing the last recorded data."
-    : c.status === "none" ? "The collector has not written a heartbeat yet." : "";
-}
 function render() {
   const S = state;
   if (!S) return;
-  const text = notice(S);
-  $("notice").hidden = !text; $("notice").textContent = text;
-  const age = S.ready && S.hosted ? S.hosted.sync_age_seconds : 0;
-  $("synced").hidden = age <= SYNC_STALE;
-  $("synced").textContent = `Public copy synced ${ago(age)} ago — the local collector is the source of truth.`;
+  $("notice").hidden = S.ready; $("notice").textContent = S.ready ? "" : S.message;
+  const A = S.ready ? S.alert : null;
+  $("alert").hidden = !A;
+  if (A) {
+    $("alert").className = "alert " + A.level;
+    // Announced by screen readers, so only when it changes.
+    if ($("alert-title").textContent !== A.title) $("alert-title").textContent = A.title;
+    $("alert-detail").textContent = A.detail;
+  }
+  $("synced").hidden = !(S.ready && S.hosted && !A);
   $("body").hidden = !S.ready;
   if (!S.ready) return;
   drawLive(S.live); drawPath(S.live);
@@ -470,25 +480,34 @@ function tick() {
   const now = serverNow(), S = state;
   $("clock").textContent = clock(now) + " ET";
   if (failed) {
-    $("lost").textContent = "⚠ Connection lost — retrying" + (lastOk ? `. Data below is ${ago((Date.now() - lastOk) / 1000)} old.` : "…");
+    $("lost").textContent = "⚠ Connection lost — retrying" + (lastOk ? `. This page last updated ${ago((Date.now() - lastOk) / 1000)} ago.` : "…");
   }
-  if (!S || !S.ready) return;
+  if (!S || !S.ready) { document.title = "BTC 15m · paper tracker"; return; }
+  const A = S.alert, H = S.hosted;
+  if (A) $("alert-when").textContent = A.since == null ? "" : `Last data ${mdhm(A.since)} ET — ${ago(now - A.since)} ago`;
+  if (H) {
+    $("synced").textContent = `Public copy · updated ${ago(now - H.synced_at)} ago, at ${hm(H.synced_at)} ET · updates every 15 min`;
+    if (!failed) $("conn").textContent = `Updated ${ago(now - H.synced_at)} ago`;
+  }
   const beat = $("beat");
   if (beat) beat.textContent = S.collector.heartbeat == null ? "—" : ago(now - S.collector.heartbeat);
   const L = S.live, el = $("count");
-  if (!L || !el) return;
+  const warn = failed ? "⚠ OFFLINE · " : A && A.level === "bad" ? "⚠ STALE · " : "";
+  if (!L || !el) { document.title = warn + "BTC 15m · paper tracker"; return; }
   const left = L.close - now;
   el.textContent = mmss(left);
   el.classList.toggle("soon", left > 0 && left <= 60);
   $("elapsed").style.width = Math.min(100, Math.max(0, 100 * (1 - left / L.duration))) + "%";
-  document.title = (left > 0 ? mmss(left) + " · " : "") + "BTC 15m · paper tracker";
+  document.title = (warn ? warn : left > 0 ? mmss(left) + " · " : "") + "BTC 15m · paper tracker";
 }
 function connection(ok) {
   failed = !ok;
   document.body.classList.toggle("offline", !ok);
   $("lost").hidden = ok;
-  $("conn-dot").className = "dot " + (ok ? "good beat" : "bad");
-  $("conn").textContent = !ok ? "Connection lost" : state && state.hosted ? "Public copy" : "Live";
+  // Reaching the server isn't enough to be green: is what it has current?
+  const A = state && state.ready && state.alert, waiting = !state || !state.ready;
+  $("conn-dot").className = "dot " + (!ok ? "bad" : waiting ? "warn" : A ? A.level : state.hosted ? "good" : "good beat");
+  $("conn").textContent = !ok ? "Connection lost" : waiting ? "No data" : A ? (A.level === "bad" ? "Not live" : "Check banner") : state.hosted ? "Public copy" : "Live";
 }
 let timer = null, busy = false;
 async function poll() {
@@ -516,7 +535,7 @@ async function poll() {
   busy = false;
   if (!document.hidden) timer = setTimeout(poll, POLL_MS);
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { tick(); poll(); } });
 addEventListener("resize", () => { if (state) render(); });
 setInterval(tick, 1000);
 poll();

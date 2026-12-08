@@ -3,8 +3,8 @@ Description=Kalshi BTC 15-minute tracker dashboard (read-only, simulation only)
 After=network.target
 # No collector.disabled condition: with collection off, the dashboard still
 # serves the history.
-StartLimitIntervalSec=300
-StartLimitBurst=10
+# Never give up.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
