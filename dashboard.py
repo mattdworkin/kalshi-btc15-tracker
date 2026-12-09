@@ -670,6 +670,19 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def method_not_allowed(self):
+        # Read-only dashboard: answer writes with the same JSON + security
+        # headers as everything else, not BaseHTTPRequestHandler's default
+        # 501 HTML page (which also advertises the server version).
+        status, kind, body = as_json({"error": "method not allowed"}, 405)
+        try:
+            self.send_body(status, kind, body,
+                           extra_headers=(("Allow", "GET, HEAD"),))
+        except OSError:
+            pass  # the browser went away
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = method_not_allowed
+
     def respond(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
@@ -680,7 +693,7 @@ class Handler(BaseHTTPRequestHandler):
             return as_json(health(self.server.source.get()))
         return as_json({"error": "not found"}, 404)
 
-    def send_body(self, status, kind, body):
+    def send_body(self, status, kind, body, extra_headers=()):
         zipped = accepts_gzip(self.headers.get("Accept-Encoding", ""))
         if zipped:
             body = gzip.compress(body, 5)
@@ -692,6 +705,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Vary", "Accept-Encoding")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in extra_headers:
+            self.send_header(name, value)
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'unsafe-inline'; style-src"

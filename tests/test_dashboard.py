@@ -480,6 +480,22 @@ class Http(DbCase):
         for path in ("/data/tracker.db", "/../tracker.py", "/api"):
             self.assertEqual(self.get(path)[0], 404)
 
+    def test_write_methods_get_405_json(self):
+        for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+            req = urllib.request.Request(self.base + "/api/state",
+                                         method=method, data=b"{}")
+            try:
+                with self.opener.open(req, timeout=10) as r:
+                    status, headers, body = r.status, r.headers, r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    status, headers, body = e.code, e.headers, e.read()
+            self.assertEqual(status, 405, method)
+            self.assertEqual(headers["Allow"], "GET, HEAD")
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(json.loads(body),
+                             {"error": "method not allowed"})
+
     def test_errors_do_not_leak(self):
         self.create()
         with mock.patch.object(dashboard, "build_state",
