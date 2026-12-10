@@ -420,6 +420,19 @@ class NotReady(DbCase):
         self.assertTrue(dashboard.StateSource(self.path).get()["ready"])
 
 
+class AcceptsGzip(unittest.TestCase):
+    def test_explicit_and_wildcard(self):
+        for header, expected in [
+                ("gzip", True), ("GZIP", True), ("gzip;q=0", False),
+                ("br, gzip;q=0.5", True), ("br", False), ("", False),
+                # '*' allows encodings not listed explicitly...
+                ("*", True), ("*;q=0", False), ("br, *;q=0.5", True),
+                # ...but an explicit gzip entry beats the wildcard.
+                ("*;q=1, gzip;q=0", False), ("gzip;q=0, *;q=1", False),
+                ("*;q=0, gzip", True)]:
+            self.assertEqual(dashboard.accepts_gzip(header), expected, header)
+
+
 class Http(DbCase):
     def setUp(self):
         super().setUp()

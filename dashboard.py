@@ -56,20 +56,27 @@ log = logging.getLogger("dashboard")
 
 def accepts_gzip(header):
     """True if Accept-Encoding allows gzip (a bare substring check would
-    wrongly gzip for 'gzip;q=0' and miss an uppercase 'GZIP' token)."""
+    wrongly gzip for 'gzip;q=0' and miss an uppercase 'GZIP' token).
+    A '*' entry allows any encoding not listed explicitly, so it allows
+    gzip unless a 'gzip' entry says otherwise."""
+    wildcard = False
     for part in header.split(","):
         token, _, params = part.strip().partition(";")
-        if token.strip().lower() != "gzip":
+        token = token.strip().lower()
+        if token not in ("gzip", "*"):
             continue
+        allowed = True
         for param in params.split(";"):
             name, _, value = param.strip().partition("=")
             if name.strip().lower() == "q":
                 try:
-                    return float(value) > 0
+                    allowed = float(value) > 0
                 except ValueError:
-                    return False
-        return True
-    return False
+                    allowed = False
+        if token == "gzip":
+            return allowed  # an explicit entry beats any wildcard
+        wildcard = allowed
+    return wildcard
 
 # --------------------------------------------------------------------------
 # Database (read-only)
