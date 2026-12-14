@@ -797,7 +797,6 @@ def record_forever(conn, db_path, stop):
                 if stop and stop.requested:
                     break
             if tick >= next_backfill and entry_window_passed(now):
-                next_backfill = tick + backfill_delay
                 if backfill_pass(db, now):
                     backfill_delay = BACKFILL_SECONDS
                 else:
