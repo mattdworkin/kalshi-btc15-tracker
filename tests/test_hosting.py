@@ -99,6 +99,7 @@ class HostedState(DbCase):
         self.assertEqual((alert["level"], alert["since"]),
                          ("bad", NOW.timestamp()))
         self.assertIn("STALE", alert["title"])
+        self.assertTrue(alert["stale"])
 
     def test_collector_down_at_the_sync(self):
         beat = NOW.timestamp() - 1000
@@ -107,9 +108,11 @@ class HostedState(DbCase):
         alert = self.after(10)["alert"]
         self.assertEqual((alert["level"], alert["since"]), ("bad", beat))
         self.assertIn("COLLECTOR DOWN", alert["title"])
+        self.assertFalse(alert["stale"])
         alert = self.after(5000)["alert"]
         self.assertEqual(alert["since"], beat)
         self.assertIn("STALE", alert["title"])
+        self.assertTrue(alert["stale"])
 
     def test_new_eastern_day_since_the_sync(self):
         # NOW is noon ET.

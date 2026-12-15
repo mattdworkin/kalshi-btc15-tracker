@@ -333,6 +333,7 @@ class Health(DbCase):
         db = self.create()
         self.assertEqual(self.state()["alert"]["title"],
                          "Nothing collected yet")
+        self.assertFalse(self.state()["alert"]["stale"])
         for age, disabled, level, word in [
                 (20, False, None, ""), (200, False, "warn", "delayed"),
                 (400, False, "bad", "DOWN"), (400, True, "warn", "off")]:
@@ -345,6 +346,7 @@ class Health(DbCase):
             self.assertEqual((alert["level"], alert["since"]),
                              (level, beat.timestamp()))
             self.assertIn(word, alert["title"])
+            self.assertFalse(alert["stale"])
 
     def test_disabled_marker(self):
         self.create()

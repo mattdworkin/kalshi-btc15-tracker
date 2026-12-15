@@ -438,7 +438,7 @@ const STATUS = {
 function drawHealth(S) {
   const c = S.collector, v = S.coverage, h = S.hosted;
   // The public copy only knows how the collector was at the last sync.
-  const overdue = h && S.alert && S.alert.title.startsWith("STALE");
+  const overdue = h && S.alert && S.alert.stale;
   const status = h ? h.collector_at_sync : c.status;
   const [tint, word] = overdue && status !== "down" ? ["bad", "Unknown"] : STATUS[status] || ["warn", status];
   const cell = (label, value, sub) => `<div><div class="sub">${label}</div><div class="v">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;

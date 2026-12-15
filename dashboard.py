@@ -392,6 +392,8 @@ def make_alert(status, heartbeat, hosted=None):
 
     status: the collector's, as of the last sync if `hosted`.
     since: when the data stopped (unix seconds); the page shows its age.
+    stale: True only for the overdue-sync alert, so the page need not
+    recognise it by parsing the title text.
     """
     overdue = hosted and hosted["sync_age_seconds"] > SYNC_OVERDUE_SECONDS
     if overdue and status != "disabled":
@@ -403,26 +405,27 @@ def make_alert(status, heartbeat, hosted=None):
             detail = ("The collector was down at the last sync, and the sync "
                       "has stopped too.")
         return {"level": "bad", "title": "STALE DATA — not updating",
-                "since": since, "detail": detail}
+                "since": since, "detail": detail, "stale": True}
     if status == "down":
         return {"level": "bad", "title": "COLLECTOR DOWN — not recording",
                 "since": heartbeat,
                 "detail": "Intervals are being missed. Everything below is "
-                          "the last recorded data."}
+                          "the last recorded data.", "stale": False}
     if status == "delayed":
         return {"level": "warn", "title": "Collector delayed",
                 "since": heartbeat,
                 "detail": "Kalshi may be refusing requests, or the collector "
-                          "may be restarting."}
+                          "may be restarting.", "stale": False}
     if status == "disabled":
         return {"level": "warn", "title": "Collection is turned off",
                 "since": heartbeat,
                 "detail": "data/collector.disabled is present. Showing "
-                          "recorded history."}
+                          "recorded history.", "stale": False}
     if status == "none":
         return {"level": "warn", "title": "Nothing collected yet",
                 "since": None,
-                "detail": "The collector has not written a heartbeat."}
+                "detail": "The collector has not written a heartbeat.",
+                "stale": False}
     return None
 
 
