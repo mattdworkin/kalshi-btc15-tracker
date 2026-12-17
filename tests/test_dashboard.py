@@ -466,6 +466,9 @@ class Http(DbCase):
         self.assertIn("text/html", headers["Content-Type"])
         page = body.decode()
         self.assertIn("SIMULATION ONLY", page)
+        self.assertIn("frame-ancestors 'none'",
+                      headers["Content-Security-Policy"])
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
         for external in ("https://", "src=", "@import", "url("):
             self.assertNotIn(external, page)
 
@@ -496,7 +499,10 @@ class Http(DbCase):
             self.assertEqual(self.get(path)[0], 404)
 
     def test_write_methods_get_405_json(self):
-        for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+        # TRACE/CONNECT and anything else, not just the common writes:
+        # no method gets the default 501 HTML page.
+        for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS",
+                       "TRACE", "CONNECT", "BREW"):
             req = urllib.request.Request(self.base + "/api/state",
                                          method=method, data=b"{}")
             try:

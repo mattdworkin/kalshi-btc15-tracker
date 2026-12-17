@@ -693,6 +693,14 @@ class Handler(BaseHTTPRequestHandler):
 
     do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = method_not_allowed
 
+    def __getattr__(self, name):
+        # Any other method (TRACE, CONNECT, ...) gets the same 405, not
+        # BaseHTTPRequestHandler's default 501 HTML page. It dispatches by
+        # looking up do_<METHOD>, which lands here when that isn't defined.
+        if name.startswith("do_"):
+            return self.method_not_allowed
+        raise AttributeError(name)
+
     def respond(self):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
@@ -715,13 +723,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Vary", "Accept-Encoding")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         for name, value in extra_headers:
             self.send_header(name, value)
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'unsafe-inline'; style-src"
             " 'unsafe-inline'; connect-src 'self'; img-src data:;"
-            " base-uri 'none'; form-action 'none'")
+            " base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
