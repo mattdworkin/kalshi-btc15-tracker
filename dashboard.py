@@ -740,7 +740,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def as_json(data, status=200):
-    body = json.dumps(data, separators=(",", ":")).encode()
+    # allow_nan=False: Python's default emits bare NaN/Infinity tokens,
+    # which are not JSON and make the page's JSON.parse throw. A
+    # non-finite value in state is a bug; fail loudly here (the handler
+    # turns it into a 500 JSON error) instead of serving a body no
+    # client can parse. sync_state already dumps the same state strict.
+    body = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
     return status, "application/json; charset=utf-8", body
 
 

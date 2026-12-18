@@ -435,6 +435,19 @@ class AcceptsGzip(unittest.TestCase):
             self.assertEqual(dashboard.accepts_gzip(header), expected, header)
 
 
+class AsJson(unittest.TestCase):
+    def test_non_finite_values_raise_instead_of_emitting_invalid_json(self):
+        # json.dumps defaults to bare NaN/Infinity tokens, which
+        # JSON.parse rejects; as_json must refuse them so the handler
+        # serves its 500 JSON error instead of an unparseable body.
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                dashboard.as_json({"value": bad})
+        status, kind, body = dashboard.as_json({"value": 1.5}, 201)
+        self.assertEqual(status, 201)
+        self.assertEqual(json.loads(body), {"value": 1.5})
+
+
 class Http(DbCase):
     def setUp(self):
         super().setUp()
