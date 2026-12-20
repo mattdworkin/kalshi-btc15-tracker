@@ -56,7 +56,13 @@ def load_env(path, environ):
     except FileNotFoundError:
         return
     for line in lines:
-        key, eq, value = line.strip().partition("=")
+        line = line.strip()
+        # Shell-style "export KEY=VALUE" is how people often write these
+        # files; without this the key is "export KEY" and the setting is
+        # silently ignored.
+        if line.startswith("export ") or line.startswith("export\t"):
+            line = line[len("export"):].lstrip()
+        key, eq, value = line.partition("=")
         if not eq or key.startswith("#"):
             continue
         value = value.strip()

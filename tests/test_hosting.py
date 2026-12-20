@@ -319,6 +319,11 @@ class Config(unittest.TestCase):
             {"DATABASE_URL": "postgresql://h/x?sslmode=require&a=b",
              "B": "two words", "C": '"'})
 
+    def test_export_prefix(self):
+        self.assertEqual(
+            self.load("export A=one\nexport\tB='two words'\nC=three"),
+            {"A": "one", "B": "two words", "C": "three"})
+
     def test_environment_wins(self):
         self.assertEqual(self.load("A=file\nB=file", A="real"),
                          {"A": "real", "B": "file"})
