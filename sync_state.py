@@ -78,8 +78,11 @@ def database_url(environ):
 
 
 def proxy_url(environ):
+    # All four spellings: honouring https_proxy/HTTPS_PROXY/http_proxy
+    # but not HTTP_PROXY meant an environment that only sets the last
+    # silently connected directly instead of through the proxy.
     return (environ.get("https_proxy") or environ.get("HTTPS_PROXY")
-            or environ.get("http_proxy"))
+            or environ.get("http_proxy") or environ.get("HTTP_PROXY"))
 
 # --------------------------------------------------------------------------
 # Postgres

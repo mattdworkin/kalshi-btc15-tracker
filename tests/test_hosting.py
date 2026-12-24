@@ -343,6 +343,19 @@ class Config(unittest.TestCase):
             {"KALSHI_DATABASE_URL": "k", "DATABASE_URL": "d"}), "k")
         self.assertEqual(sync_state.database_url({"DATABASE_URL": "d"}), "d")
 
+    def test_proxy_url_spellings(self):
+        for key in ("https_proxy", "HTTPS_PROXY", "http_proxy",
+                    "HTTP_PROXY"):
+            self.assertEqual(
+                sync_state.proxy_url({key: "http://p:3128"}),
+                "http://p:3128", key)
+        self.assertIsNone(sync_state.proxy_url({}))
+        # Existing precedence is unchanged when several are set.
+        self.assertEqual(
+            sync_state.proxy_url({"HTTP_PROXY": "http://upper:1",
+                                  "https_proxy": "http://lower:2"}),
+            "http://lower:2")
+
     def run_main(self, env, **modules):
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.dict(sys.modules, modules), \
