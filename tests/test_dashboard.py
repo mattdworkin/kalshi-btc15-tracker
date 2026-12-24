@@ -435,6 +435,34 @@ class AcceptsGzip(unittest.TestCase):
             self.assertEqual(dashboard.accepts_gzip(header), expected, header)
 
 
+class ImpliedYes(unittest.TestCase):
+    def snap(self, bid, ask, last):
+        return {"yes_bid": bid, "yes_ask": ask, "last_price": last}
+
+    def test_midpoint_and_wide_spread_fallback_unchanged(self):
+        self.assertAlmostEqual(
+            dashboard.implied_yes(self.snap(0.68, 0.70, 0.60)), 0.69)
+        self.assertEqual(
+            dashboard.implied_yes(self.snap(0.10, 0.90, 0.42)), 0.42)
+        self.assertEqual(
+            dashboard.implied_yes(self.snap(None, None, 0.42)), 0.42)
+        self.assertIsNone(dashboard.implied_yes(self.snap(None, None, None)))
+
+    def test_crossed_or_corrupt_quotes_fall_back(self):
+        # Crossed book: the old midpoint (0.5) was a price nobody quoted.
+        self.assertEqual(
+            dashboard.implied_yes(self.snap(0.90, 0.10, 0.42)), 0.42)
+        for bid, ask in [(float("inf"), 0.70), (0.68, float("nan")),
+                         (-0.10, 0.70), (0.68, 1.70), ("x", 0.70)]:
+            self.assertEqual(
+                dashboard.implied_yes(self.snap(bid, ask, 0.42)), 0.42,
+                (bid, ask))
+        # A corrupt last trade yields None, not a non-finite state value.
+        for last in (float("nan"), float("inf"), 1.5, "x"):
+            self.assertIsNone(
+                dashboard.implied_yes(self.snap(None, None, last)), last)
+
+
 class AsJson(unittest.TestCase):
     def test_non_finite_values_raise_instead_of_emitting_invalid_json(self):
         # json.dumps defaults to bare NaN/Infinity tokens, which

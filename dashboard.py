@@ -22,6 +22,7 @@ import contextlib
 import gzip
 import json
 import logging
+import math
 import os
 import socketserver
 import sqlite3
@@ -164,12 +165,32 @@ def downsample(rows, limit=MAX_POINTS):
     return [rows[round(i * step)] for i in range(limit)]
 
 
+def _probability(value):
+    """value as a float in [0, 1], else None (missing/corrupt quote)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and 0.0 <= value <= 1.0 else None
+
+
 def implied_yes(snap):
-    """Chance of YES the market implies: bid/ask midpoint, else last trade."""
-    bid, ask = snap["yes_bid"], snap["yes_ask"]
-    if bid is not None and ask is not None and ask - bid < 0.5:
+    """Chance of YES the market implies: bid/ask midpoint, else last trade.
+
+    A crossed book (bid > ask), an out-of-range or non-finite quote is
+    corrupt data, not a price: fall back to the last trade, and to None
+    (the page already renders that as "no two-sided price yet") rather
+    than showing a midpoint outside [0, 1] or letting a non-finite value
+    reach the strict-JSON encoder and 500 the whole state.
+    """
+    bid = _probability(snap["yes_bid"])
+    ask = _probability(snap["yes_ask"])
+    if bid is not None and ask is not None and bid <= ask \
+            and ask - bid < 0.5:
         return (bid + ask) / 2
-    return snap["last_price"]
+    return _probability(snap["last_price"])
 
 
 def live_interval(db, now):
