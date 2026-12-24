@@ -361,6 +361,20 @@ class Config(unittest.TestCase):
         self.assertIn("psycopg isn't installed", err)
         self.assertNotIn("hunter2", err)
 
+    def test_non_utf8_env_file_is_a_clear_error(self):
+        # A sync.env saved as latin-1/UTF-16 must exit 2 with a clear
+        # message, not crash: UnicodeDecodeError is not an OSError.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sync.env"
+            path.write_bytes("DATABASE_URL=postgresql://h/café\n"
+                             .encode("latin-1"))
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(sync_state, "ENV_PATH", path), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                code = sync_state.main(["--once"])
+        self.assertEqual(code, 2)
+        self.assertIn("isn't valid UTF-8", err.getvalue())
+
 
 class Tunnel(unittest.TestCase):
     def proxy(self, reply):

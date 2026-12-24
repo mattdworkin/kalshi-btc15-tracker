@@ -219,6 +219,12 @@ def main(argv=None):
     # Exit code 2: not configured.
     try:
         load_env(ENV_PATH, os.environ)
+    except UnicodeDecodeError:
+        # Not an OSError, so without this a sync.env saved as UTF-16 or
+        # latin-1 crashes with a traceback instead of the clear exit 2.
+        print(f"Can't read {ENV_PATH}: it isn't valid UTF-8; "
+              "re-save it as UTF-8", file=sys.stderr)
+        return 2
     except OSError as e:
         print(f"Can't read {ENV_PATH}: {e.strerror}", file=sys.stderr)
         return 2
