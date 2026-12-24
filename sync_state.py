@@ -52,7 +52,9 @@ class SyncError(Exception):
 def load_env(path, environ):
     """Add a file's KEY=VALUE lines to environ; what's already set wins."""
     try:
-        lines = Path(path).read_text().splitlines()
+        # utf-8-sig: a BOM (Windows editors add one) would otherwise glue
+        # itself to the first key and silently ignore that setting.
+        lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
     except FileNotFoundError:
         return
     for line in lines:
@@ -63,7 +65,7 @@ def load_env(path, environ):
         if line.startswith("export ") or line.startswith("export\t"):
             line = line[len("export"):].lstrip()
         key, eq, value = line.partition("=")
-        if not eq or key.startswith("#"):
+        if not eq or not key.strip() or key.startswith("#"):
             continue
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":

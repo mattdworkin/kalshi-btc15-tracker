@@ -324,6 +324,13 @@ class Config(unittest.TestCase):
             self.load("export A=one\nexport\tB='two words'\nC=three"),
             {"A": "one", "B": "two words", "C": "three"})
 
+    def test_bom_and_empty_key(self):
+        # A UTF-8 BOM must not glue itself to the first key (silently
+        # ignoring that setting), and "=orphan" must not register "".
+        self.assertEqual(
+            self.load("\ufeffA=one\n=orphan\nB=two"),
+            {"A": "one", "B": "two"})
+
     def test_environment_wins(self):
         self.assertEqual(self.load("A=file\nB=file", A="real"),
                          {"A": "real", "B": "file"})
