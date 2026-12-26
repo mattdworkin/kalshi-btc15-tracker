@@ -137,8 +137,16 @@ def entry_status(strategy, phase, trade, met, seen, best_ask, stake_pending):
     """
     need = f"{100 * strategy['threshold']:.0f}%"
     if trade is not None:
-        return "entered", (f"{trade['side'].upper()} · {trade['contracts']} "
-                           f"contracts @ {100 * trade['price']:.0f}%")
+        # A corrupt trade row (NULL side/price/contracts) must not 500
+        # the whole state via .upper()/formatting: the entry happened,
+        # only its display details are unavailable. Display only.
+        price = _probability(trade["price"])
+        side, contracts = trade["side"], trade["contracts"]
+        if price is None or not isinstance(side, str) or not side \
+                or type(contracts) is not int or contracts < 1:
+            return "entered", "entered — trade details unavailable"
+        return "entered", (f"{side.upper()} · {contracts} "
+                           f"contracts @ {100 * price:.0f}%")
     if phase == "before":
         return "waiting", "waiting for the entry window"
     if phase == "in":

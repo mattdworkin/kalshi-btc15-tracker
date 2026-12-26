@@ -130,6 +130,20 @@ class EntryStatus(unittest.TestCase):
         self.assertNotIn("reached", self.check("passed", best=0.7)[1])
 
 
+    def test_corrupt_trade_row_does_not_crash_the_state(self):
+        good = {"side": "yes", "contracts": 7, "price": 0.64}
+        self.assertEqual(
+            dashboard.entry_status(RIDE, "in", good, True, 5, 0.64, False),
+            ("entered", "YES \u00b7 7 contracts @ 64%"))
+        for bad in ({**good, "side": None}, {**good, "price": None},
+                    {**good, "price": float("nan")},
+                    {**good, "contracts": None}, {**good, "contracts": 0}):
+            state, text = dashboard.entry_status(
+                RIDE, "in", bad, True, 5, 0.64, False)
+            self.assertEqual(state, "entered")
+            self.assertIn("unavailable", text)
+
+
 class LiveInterval(DbCase):
     def setUp(self):
         super().setUp()
